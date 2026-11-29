@@ -124,10 +124,10 @@ def main():
         parser.error("credential mutation and automatic restart are disabled; use the staged operator procedure")
 
     receivers = {
-        "business-intelligence": ["BI receiver credential", "FusionAL BI gateway client", "Christopher FUSIONAL_BI_KEY"],
+        "business-intelligence": ["BI receiver credential", "FusionAL BI gateway client", "Christopher FUSIONAL_BI_READ_KEY"],
         "api-read": ["API receiver read credential", "FusionAL API gateway client", "Christopher FUSIONAL_API_READ_KEY"],
         "api-write": ["API receiver write credential", "FusionAL API gateway client", "Christopher FUSIONAL_API_WRITE_KEY"],
-        "content": ["content receiver credential", "FusionAL content gateway client", "Christopher FUSIONAL_CONTENT_KEY"],
+        "content": ["content receiver credential", "FusionAL content gateway client", "Christopher FUSIONAL_CONTENT_READ_KEY"],
     }
     selected = [args.service] if args.service else list(receivers)
     print("Read-only rotation checklist (no keys read, generated, printed, or written):")

@@ -1,8 +1,8 @@
 # T03 downstream credential rollout
 
-Christopher's authenticated HTTP caller identity and its downstream service credentials are separate trust boundaries. `FUSIONAL_API_KEY` is a legacy shared credential and is ignored unless `FUSIONAL_LEGACY_SHARED_KEY=1` is explicitly set. Remove the flag and legacy key after migration. New credentials are scoped by receiving service: `FUSIONAL_BI_KEY`, `FUSIONAL_CONTENT_KEY`, `FUSIONAL_API_READ_KEY`, and `FUSIONAL_API_WRITE_KEY`. The last two support the API integration hub's lookup versus mutation split; receiver enforcement must be verified before treating that split as effective.
+Christopher's authenticated HTTP caller identity and its downstream service credentials are separate trust boundaries. `FUSIONAL_API_KEY` is a legacy shared credential and is ignored unless `FUSIONAL_LEGACY_SHARED_KEY=1` is explicitly set. Remove the flag and legacy key after migration. New credentials are scoped by receiving service: `FUSIONAL_BI_READ_KEY`, `FUSIONAL_CONTENT_READ_KEY`, `FUSIONAL_API_READ_KEY`, and `FUSIONAL_API_WRITE_KEY`. The last two support the API integration hub's lookup versus mutation split; receiver enforcement must be verified before treating that split as effective.
 
-Christopher sends each key only to the origin in that service's configured URL and disables HTTP redirects for credentialed requests. A URL change is an operator trust decision and must be reviewed before changing it. Missing credentials fail closed. The incoming owner-authentication token must never be copied into these downstream variables or forwarded by this client.
+Christopher compares each service URL against its separate `FUSIONAL_BI_ORIGIN`, `FUSIONAL_API_ORIGIN`, or `FUSIONAL_CONTENT_ORIGIN` approval, then sends the key only to that origin and disables HTTP redirects for credentialed requests. A URL change is an operator trust decision and must be reviewed before changing it. Missing credentials fail closed. The incoming owner-authentication token must never be copied into these downstream variables or forwarded by this client.
 
 ## Ordered rollout
 

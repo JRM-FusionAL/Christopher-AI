@@ -16,11 +16,12 @@ function = next(n for n in module_ast.body if isinstance(n, ast.FunctionDef) and
 ns = {
     "TOOLS": frozenset({"nl_query", "scrape_article", "scrape_links", "parse_rss", "slack_send", "github_create_issue", "stripe_customer_lookup"}),
     "BI_URL": "http://127.0.0.1:8101", "API_URL": "http://127.0.0.1:8102", "CONTENT_URL": "http://127.0.0.1:8103",
+    "BI_ORIGIN": "http://127.0.0.1:8101", "API_ORIGIN": "http://127.0.0.1:8102", "CONTENT_ORIGIN": "http://127.0.0.1:8103",
     "FUSIONAL_BI_KEY": "synthetic-bi", "FUSIONAL_API_READ_KEY": "synthetic-read",
     "FUSIONAL_API_WRITE_KEY": "synthetic-write", "FUSIONAL_CONTENT_KEY": "synthetic-content",
     "FUSIONAL_API_KEY": "legacy-synthetic", "FUSIONAL_LEGACY_SHARED_KEY": False,
     "logger": logging.getLogger("test"), "secrets": secrets, "json": json,
-    "urlsplit": urlsplit, "requests": SimpleNamespace(post=Mock()),
+    "urlsplit": urlsplit, "requests": SimpleNamespace(post=Mock(), exceptions=SimpleNamespace(ConnectionError=ConnectionError)),
 }
 exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), ns)
 
@@ -51,7 +52,8 @@ def test_write_caller_uses_separate_write_credential():
 def test_missing_credential_denies_without_downstream_call():
     ns["FUSIONAL_CONTENT_KEY"] = ""
     try:
-        assert "denied" in ns["call_tool"]("scrape_article", {"url": "https://example.test"}, caller="confirmed-http-owner").lower()
+        result = ns["call_tool"]("scrape_article", {"url": "https://example.test"}, caller="confirmed-http-owner")
+        assert "denied" in result.lower()
         ns["requests"].post.assert_not_called()
     finally:
         ns["FUSIONAL_CONTENT_KEY"] = "synthetic-content"
@@ -68,3 +70,13 @@ def test_legacy_shared_key_requires_explicit_opt_in():
     finally:
         ns["FUSIONAL_API_WRITE_KEY"] = "synthetic-write"
         ns["FUSIONAL_LEGACY_SHARED_KEY"] = False
+
+
+def test_reconfigured_destination_requires_separate_origin_approval():
+    original = ns["CONTENT_URL"]
+    ns["CONTENT_URL"] = "https://attacker.example"
+    try:
+        assert "upstream request failed" in ns["call_tool"]("scrape_article", {"url": "https://example.test"}, caller="confirmed-http-owner").lower()
+        ns["requests"].post.assert_not_called()
+    finally:
+        ns["CONTENT_URL"] = original

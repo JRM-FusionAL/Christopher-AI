@@ -176,14 +176,17 @@ PIPER_CONFIG      = _first_existing_path([
 ])
 
 FUSIONAL_API_KEY  = ENV.get("FUSIONAL_API_KEY", "")  # legacy shared key, opt-in only
-FUSIONAL_BI_KEY = ENV.get("FUSIONAL_BI_KEY", "")
+FUSIONAL_BI_KEY = ENV.get("FUSIONAL_BI_READ_KEY", ENV.get("FUSIONAL_BI_KEY", ""))
 FUSIONAL_API_READ_KEY = ENV.get("FUSIONAL_API_READ_KEY", "")
 FUSIONAL_API_WRITE_KEY = ENV.get("FUSIONAL_API_WRITE_KEY", "")
-FUSIONAL_CONTENT_KEY = ENV.get("FUSIONAL_CONTENT_KEY", "")
+FUSIONAL_CONTENT_KEY = ENV.get("FUSIONAL_CONTENT_READ_KEY", ENV.get("FUSIONAL_CONTENT_KEY", ""))
 FUSIONAL_LEGACY_SHARED_KEY = ENV.get("FUSIONAL_LEGACY_SHARED_KEY", "0") == "1"
 BI_URL            = ENV.get("FUSIONAL_BI_URL", "http://localhost:8101")
 API_URL           = ENV.get("FUSIONAL_API_URL", "http://localhost:8102")
 CONTENT_URL       = ENV.get("FUSIONAL_CONTENT_URL", "http://localhost:8103")
+BI_ORIGIN = ENV.get("FUSIONAL_BI_ORIGIN", "http://localhost:8101")
+API_ORIGIN = ENV.get("FUSIONAL_API_ORIGIN", "http://localhost:8102")
+CONTENT_ORIGIN = ENV.get("FUSIONAL_CONTENT_ORIGIN", "http://localhost:8103")
 KNOWLEDGE_BASE_ROOT = ENV.get("KNOWLEDGE_BASE_ROOT", "C:/Users/puddi/Projects/fusional-knowledge-base")
 KB_MAX_TOTAL_CHARS = int(ENV.get("KB_MAX_TOTAL_CHARS", "2800"))
 KB_MAX_FILE_CHARS = int(ENV.get("KB_MAX_FILE_CHARS", "1400"))
@@ -374,17 +377,17 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
         return "Tool request denied."
 
     service = {
-        "nl_query": ("bi", BI_URL, FUSIONAL_BI_KEY),
-        "scrape_article": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
-        "scrape_links": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
-        "parse_rss": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
-        "slack_send": ("api-write", API_URL, FUSIONAL_API_WRITE_KEY),
-        "github_create_issue": ("api-write", API_URL, FUSIONAL_API_WRITE_KEY),
-        "stripe_customer_lookup": ("api-read", API_URL, FUSIONAL_API_READ_KEY),
+        "nl_query": ("bi", BI_URL, BI_ORIGIN, FUSIONAL_BI_KEY),
+        "scrape_article": ("content", CONTENT_URL, CONTENT_ORIGIN, FUSIONAL_CONTENT_KEY),
+        "scrape_links": ("content", CONTENT_URL, CONTENT_ORIGIN, FUSIONAL_CONTENT_KEY),
+        "parse_rss": ("content", CONTENT_URL, CONTENT_ORIGIN, FUSIONAL_CONTENT_KEY),
+        "slack_send": ("api-write", API_URL, API_ORIGIN, FUSIONAL_API_WRITE_KEY),
+        "github_create_issue": ("api-write", API_URL, API_ORIGIN, FUSIONAL_API_WRITE_KEY),
+        "stripe_customer_lookup": ("api-read", API_URL, API_ORIGIN, FUSIONAL_API_READ_KEY),
     }.get(tool_name)
     if service is None:
         return "Tool request denied."
-    service_name, base_url, service_key = service
+    service_name, base_url, approved_origin, service_key = service
     # Credentials are sent only to the explicitly configured service origin.
     # Redirects are disabled so requests cannot forward credentials elsewhere.
     if not service_key and FUSIONAL_LEGACY_SHARED_KEY:
@@ -397,8 +400,18 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
     def post(path: str, *, timeout: int):
         base = urlsplit(base_url)
         target = urlsplit(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
-        if (base.scheme not in {"http", "https"} or not base.hostname or
-                (base.scheme, base.netloc.lower()) != (target.scheme, target.netloc.lower())):
+        def origin(parts):
+            if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+                return ""
+            try:
+                port = parts.port
+            except ValueError:
+                return ""
+            host = parts.hostname.lower()
+            default = (parts.scheme == "http" and port == 80) or (parts.scheme == "https" and port == 443)
+            authority = f"[{host}]" if ":" in host else host
+            return f"{parts.scheme.lower()}://{authority}{'' if port is None or default else f':{port}'}"
+        if not approved_origin or origin(base) != origin(urlsplit(approved_origin)) or origin(target) != origin(base):
             raise ValueError("configured service URL is invalid")
         return requests.post(target.geturl(), json=params, headers=headers,
                              timeout=timeout, allow_redirects=False)
