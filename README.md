@@ -224,3 +224,33 @@ A Cloudflare Agents SDK worker in [`agents/endpoint-maintainer`](agents/endpoint
 **Consulting**: [fusional.dev](https://fusional.dev) — Done-for-you MCP governance deployments ($3.5k-9k)  
 **Contact**: [jonathanmelton.fusional@gmail.com](mailto:jonathanmelton.fusional@gmail.com) • [Book Call](https://calendly.com/jonathanmelton004/30min)
 
+
+### HTTP caller and local tool permissions
+
+Remote access is for one human owner. Configure Cloudflare Access for the Christopher
+hostname with an identity-provider login restricted to Jonathan. Record the application
+audience and his authenticated subject from that application. The origin verifies each
+request's signed Access assertion against the configured issuer, application audience,
+expiry and exact subject. GET /health is the one unauthenticated route and returns only
+status and llm; internet traffic still passes Cloudflare Access at the edge. Everything
+else, including chat, document listing and downloads, requires the owner assertion.
+
+Configure CHRISTOPHER_ACCESS_ISSUER (the HTTPS team origin), CHRISTOPHER_ACCESS_AUD,
+and CHRISTOPHER_OWNER_SUB. The default listener is loopback. Keep the tunnel on that
+listener. Use an Access-authenticated client that can submit the owner's chat turns
+and preserve its login session. Test this client before switching production.
+
+The existing chat bootstrap supplies status and priorities. GET /v1/knowledge lists
+Markdown and plain-text documents under the configured knowledge root. GET
+/v1/knowledge/<relative-path> retrieves the whole document. Hidden paths and symlinks
+are excluded. The --no-kb flag disables both bootstrap and document browsing.
+
+When the model suggests a tool, chat displays the tool and its exact arguments.
+Review the destination and content. Send the displayed /approve command in a fresh
+user message within two minutes to dispatch once. Each pending action is stored
+in memory by a single server process and expires on restart. The result appears
+in chat. Keep approval commands under human control in any client automation.
+
+Local chat and voice continue to request one-time terminal approval for each tool.
+The existing downstream API credential controls which operations the adapters can
+actually perform.

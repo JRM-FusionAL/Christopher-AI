@@ -16,6 +16,7 @@ Usage:
 
 import argparse
 import json
+import secrets
 import logging
 import os
 import re
@@ -35,6 +36,7 @@ if sys.platform != "win32":
 try:
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse
+    from owner_access import OwnerAccess, PendingActions
     import uvicorn
     _FASTAPI_AVAILABLE = True
 except ImportError:
@@ -330,7 +332,41 @@ def load_knowledge_context(kb_root_override: str = "") -> tuple[str, list[str]]:
 
 # ── Tool Router ───────────────────────────────────────────────────────────────
 
-def call_tool(tool_name: str, params: dict) -> str:
+TOOLS = frozenset({
+    "nl_query", "scrape_article", "scrape_links", "parse_rss",
+    "slack_send", "github_create_issue", "stripe_customer_lookup",
+})
+
+
+def approve_local_action(tool_name: str, params: dict) -> bool:
+    """Confirm this synchronous dispatch on the operator's terminal only."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return False
+    code = secrets.token_hex(4)
+    expires = time.monotonic() + 60
+    print(f"Local operator request: {tool_name} {json.dumps(params, ensure_ascii=True)}")
+    try:
+        reply = input(f"Type {code} within 60 seconds to approve this action: ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return reply == code and time.monotonic() < expires
+
+
+def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
+    known = isinstance(tool_name, str) and tool_name in TOOLS
+    allowed = (known and isinstance(params, dict) and (caller == "confirmed-http-owner" or
+               (caller == "local-operator" and approve_local_action(tool_name, params))))
+    destination = "none"
+    if allowed:
+        destination = {
+            "nl_query": "business-data", "slack_send": "slack", "github_create_issue": "github",
+            "stripe_customer_lookup": "stripe",
+        }.get(tool_name, "content-service")
+    logger.info("action=%s caller=%s tool=%s destination=%s allowed=%s",
+                secrets.token_hex(8), caller, tool_name if known else "unknown", destination, allowed)
+    if not allowed:
+        return "Tool request denied."
+
     headers = {"X-API-Key": FUSIONAL_API_KEY, "Content-Type": "application/json"}
     try:
         if tool_name == "nl_query":
@@ -393,8 +429,8 @@ def call_tool(tool_name: str, params: dict) -> str:
         logger.error(f"tool={tool_name} connection_error FusionAL server not reachable")
         return "Tool error: FusionAL server not reachable. Is uvicorn running on :8089?"
     except Exception as e:
-        logger.error(f"tool={tool_name} error={e}")
-        return f"Tool error: {e}"
+        logger.error("tool=%s error_type=%s", tool_name, type(e).__name__)
+        return "Tool error: upstream request failed."
 
 
 # ── LLM Interface ─────────────────────────────────────────────────────────────
@@ -560,9 +596,9 @@ def run_turn(messages: list, user_input: str, voice_mode: bool) -> str:
     tool_name, tool_params = parse_tool_call(response)
 
     if tool_name:
-        print(f"🔧 Tool call: {tool_name}({json.dumps(tool_params)})")
-        logger.info(f"tool_call tool={tool_name} params={json.dumps(tool_params)}")
-        tool_result = call_tool(tool_name, tool_params)
+        tool_result = call_tool(tool_name, tool_params, caller="local-operator")
+        if tool_result == "Tool request denied.":
+            return tool_result
         logger.info(f"tool_result tool={tool_name} result_len={len(tool_result)}")
         print(f"📦 Result: {tool_result[:200]}{'...' if len(tool_result) > 200 else ''}")
         messages.append({"role": "assistant", "content": response})
@@ -914,40 +950,40 @@ def speak(text: str) -> None:
 
 # ── Server Mode ───────────────────────────────────────────────────────────────
 
-def _server_turn(messages: list) -> str:
-    """Stateless single-turn handler for server mode.
-    Expects the user message to already be the last entry in messages.
-    Handles tool calling internally and returns the final assistant response.
-    """
-    response = chat_completion(messages)
-    tool_name, tool_params = parse_tool_call(response)
+def build_server_app(access, kb_loader=None, kb_root=None) -> "FastAPI":
+    from fastapi.responses import FileResponse
+    app = FastAPI(title="Christopher", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
+    pending = PendingActions()
+    root = Path(kb_root).resolve() if kb_root else None
 
-    if tool_name:
-        logger.info(f"server tool_call tool={tool_name} params={json.dumps(tool_params)}")
-        tool_result = call_tool(tool_name, tool_params)
-        logger.info(f"server tool_result tool={tool_name} result_len={len(tool_result)}")
-        follow_up = messages + [
-            {"role": "assistant", "content": response},
-            {"role": "user", "content": f"Tool result: {tool_result}\n\nNow summarize this result naturally."},
-        ]
-        return chat_completion(follow_up, max_tokens=200)
+    @app.middleware("http")
+    async def owner_only(request, call_next):
+        # Unauthenticated, minimal liveness check for local and edge monitors.
+        # Only the exact GET /health is exempt; everything else needs the assertion.
+        if not (request.method == "GET" and request.url.path == "/health"):
+            assertions = request.headers.getlist("cf-access-jwt-assertion")
+            if len(assertions) != 1 or not access.allows(assertions[0]):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401, headers={"Cache-Control": "no-store"})
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
-    return response
+    def document(path):
+        return (root and path.is_relative_to(root) and path.suffix.lower() in {".md", ".txt"}
+                and all(not part.startswith(".") for part in path.relative_to(root).parts)
+                and path.resolve() == path and path.is_file())
 
+    @app.get("/v1/knowledge")
+    def knowledge_index():
+        if not root:
+            return []
+        return sorted(str(path.relative_to(root)) for path in root.rglob("*") if document(path))
 
-def build_server_app(kb_context: str) -> "FastAPI":
-    app = FastAPI(title="Christopher", version="1.0")
-
-    base_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    if kb_context:
-        base_messages.append({
-            "role": "system",
-            "content": (
-                "Use this project knowledge-base context as high-priority background facts. "
-                "If user asks about current priorities/status, prefer this context over stale assumptions.\n\n"
-                f"{kb_context}"
-            ),
-        })
+    @app.get("/v1/knowledge/{name:path}")
+    def knowledge_file(name: str):
+        if not root or not document(root / name):
+            return JSONResponse({"error": "Document unavailable"}, status_code=404)
+        return FileResponse(root / name, media_type="text/plain")
 
     @app.get("/health")
     async def health():
@@ -957,7 +993,22 @@ def build_server_app(kb_context: str) -> "FastAPI":
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
         body = await request.json()
-        incoming = body.get("messages", [])
+        incoming = body.get("messages", []) if isinstance(body, dict) else []
+        if (not isinstance(incoming, list) or not incoming or
+                not all(isinstance(m, dict) for m in incoming) or
+                incoming[-1].get("role") != "user" or not isinstance(incoming[-1].get("content"), str)):
+            return JSONResponse({"error": "A final user message is required"}, status_code=400)
+        kb_context = kb_loader()[0] if kb_loader else ""
+        base_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if kb_context:
+            base_messages.append({
+                "role": "system",
+                "content": (
+                    "Use this project knowledge-base context as high-priority background facts. "
+                    "If user asks about current priorities/status, prefer this context over stale assumptions.\n\n"
+                    f"{kb_context}"
+                ),
+            })
 
         # Strip any system messages from the client — we own the system prompt
         user_turns = [m for m in incoming if m.get("role") != "system"]
@@ -965,7 +1016,18 @@ def build_server_app(kb_context: str) -> "FastAPI":
         user_turns = user_turns[-6:]
         messages = base_messages + user_turns
 
-        response_text = _server_turn(messages)
+        last = incoming[-1]["content"].strip()
+        if last.startswith("/approve "):
+            action = pending.consume(last.removeprefix("/approve "))
+            response_text = (call_tool(*action, caller="confirmed-http-owner") if action
+                             else "Approval expired or unavailable.")
+        else:
+            response_text = chat_completion(messages)
+            tool, params = parse_tool_call(response_text)
+            if tool:
+                response_text = (pending.propose(tool, params)
+                                 if isinstance(tool, str) and tool in TOOLS and isinstance(params, dict)
+                                 else "Tool request denied.")
         logger.info(f"server response len={len(response_text)}")
 
         return {
@@ -1006,7 +1068,17 @@ def main():
     parser.add_argument("--kb-root", default="", help="Override knowledge-base root path for this run")
     parser.add_argument("--server", action="store_true", help="Run as OpenAI-compatible HTTP server (for OpenClaw/Telegram)")
     parser.add_argument("--server-port", type=int, default=8090, help="Port for server mode (default: 8090)")
+    parser.add_argument("--server-host", default="127.0.0.1", help="HTTP bind address")
     args = parser.parse_args()
+    if args.server:
+        if not _FASTAPI_AVAILABLE:
+            parser.error("Install the HTTP server dependencies")
+        try:
+            access = OwnerAccess(*(os.environ.get(key, ENV.get(key, "")) for key in
+                                  ("CHRISTOPHER_ACCESS_ISSUER", "CHRISTOPHER_ACCESS_AUD",
+                                   "CHRISTOPHER_OWNER_SUB")))
+        except ValueError as exc:
+            parser.error(str(exc))
 
     configure_model_runtime(
         profile=args.model_profile,
@@ -1027,13 +1099,13 @@ def main():
     print(f"  FusionAL: {BI_URL} / {API_URL} / {CONTENT_URL}")
     kb_context = ""
     kb_files_loaded = []
-    if not args.no_kb:
+    if not args.no_kb and not args.server:
         kb_context, kb_files_loaded = load_knowledge_context(kb_root_override=args.kb_root)
     print(f"  KB context: {'loaded' if kb_context else 'not loaded'}")
     if voice_mode:
         print(f"  PulseAudio: {PULSE_SERVER}")
     if args.server:
-        print(f"  Server: http://0.0.0.0:{args.server_port}/v1")
+        print(f"  Server: http://{args.server_host}:{args.server_port}/v1")
     print("=" * 55)
     print()
 
@@ -1072,11 +1144,12 @@ def main():
         if not _FASTAPI_AVAILABLE:
             print("❌ fastapi/uvicorn not installed. Run: pip install fastapi uvicorn")
             sys.exit(1)
-        logger.info(f"kb_context_loaded files={';'.join(kb_files_loaded)}" if kb_context else "kb_context_loaded files=none")
-        app = build_server_app(kb_context)
+        loader = None if args.no_kb else lambda: load_knowledge_context(kb_root_override=args.kb_root)
+        root = _expand(args.kb_root or KNOWLEDGE_BASE_ROOT) if loader and (args.kb_root or KNOWLEDGE_BASE_ROOT) else None
+        app = build_server_app(access, loader, root)
         print(f"🦞 Christopher server ready — OpenClaw baseUrl: http://<host>:{args.server_port}/v1")
         try:
-            uvicorn.run(app, host="0.0.0.0", port=args.server_port, log_level="warning")
+            uvicorn.run(app, host=args.server_host, port=args.server_port, log_level="warning")
         finally:
             if server_proc:
                 print("Stopping llama-server...")
@@ -1117,7 +1190,7 @@ def main():
                 if not user_input:
                     print(" (quiet)")
                     continue
-                logger.info(f"speech transcript={user_input!r}")
+                logger.info("speech input received")
                 print(f"👤 You: {user_input}")
                 if user_input.lower().strip(".!?, ") in ("quit", "exit", "goodbye", "shut down", "stop listening"):
                     print("Christopher: Goodbye.")

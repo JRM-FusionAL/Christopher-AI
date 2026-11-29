@@ -1,11 +1,10 @@
 import { Agent, type Connection } from "agents";
 import {
-  CHRISTOPHER_ENDPOINTS,
   getEndpointById,
   getRegistry as buildEndpointRegistry,
   listEndpoints as registryListEndpoints,
 } from "./christopher-endpoints";
-import { probeEndpoint, runAllProbes, type ProbeResult } from "./probes";
+import { probeEndpoint, type ProbeResult } from "./probes";
 
 export interface MaintainerState {
   baseUrl: string;
@@ -118,7 +117,13 @@ export class ChristopherEndpointMaintainer extends Agent<Env, MaintainerState> {
 
   async runHealthProbes() {
     const baseUrl = this.getBaseUrl();
-    const results = await runAllProbes(baseUrl, CHRISTOPHER_ENDPOINTS);
+    // Scheduled path probes only the unauthenticated /health endpoint. Chat
+    // (model inference) is available on demand through smokeTestChat().
+    const scheduledEndpoint = getEndpointById("health");
+    if (!scheduledEndpoint) {
+      throw new Error("health endpoint not in registry");
+    }
+    const results = [await probeEndpoint(baseUrl, scheduledEndpoint)];
     await this.persistProbeResults(results);
 
     // Enrich health snapshot from latest health probe response if possible
