@@ -958,9 +958,12 @@ def build_server_app(access, kb_loader=None, kb_root=None) -> "FastAPI":
 
     @app.middleware("http")
     async def owner_only(request, call_next):
-        assertions = request.headers.getlist("cf-access-jwt-assertion")
-        if len(assertions) != 1 or not access.allows(assertions[0]):
-            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        # Unauthenticated, minimal liveness check for local and edge monitors.
+        # Only the exact GET /health is exempt; everything else needs the assertion.
+        if not (request.method == "GET" and request.url.path == "/health"):
+            assertions = request.headers.getlist("cf-access-jwt-assertion")
+            if len(assertions) != 1 or not access.allows(assertions[0]):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         return response

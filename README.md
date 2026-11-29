@@ -231,9 +231,9 @@ Remote access is for one human owner. Configure Cloudflare Access for the Christ
 hostname with an identity-provider login restricted to Jonathan. Record the application
 audience and his authenticated subject from that application. The origin verifies each
 request's signed Access assertion against the configured issuer, application audience,
-expiry and exact subject. This includes health, chat, document listing and downloads.
-Point monitoring at the protected endpoint with the intended identity or revise its check
-before rollout.
+expiry and exact subject. GET /health is the one unauthenticated route and returns only
+status and llm; internet traffic still passes Cloudflare Access at the edge. Everything
+else, including chat, document listing and downloads, requires the owner assertion.
 
 Configure CHRISTOPHER_ACCESS_ISSUER (the HTTPS team origin), CHRISTOPHER_ACCESS_AUD,
 and CHRISTOPHER_OWNER_SUB. The default listener is loopback. Keep the tunnel on that

@@ -73,16 +73,31 @@ class CallerPolicy(unittest.TestCase):
         self.assertIn('denied', turn().text)
         upstream.assert_not_called()
 
-    def test_knowledge_and_health_are_owner_only(self):
+    @patch.object(c, 'is_server_reachable', return_value=True)
+    @patch.object(c, 'chat_completion')
+    def test_health_is_minimal_and_everything_else_is_owner_only(self, model, reachable):
         (self.root/'history.md').write_text('entire document')
         (self.root/'.private.md').write_text('hidden')
         (self.root/'alias.md').symlink_to(self.root/'history.md')
-        for path in ('/health','/v1/knowledge','/v1/knowledge/history.md'):
-            self.assertEqual(401,self.client.get(path,headers=self.rejected[2]).status_code)
+        health = self.client.get('/health')
+        self.assertEqual(200, health.status_code)
+        self.assertEqual({'status', 'llm'}, set(health.json()))
+        self.assertEqual('no-store', health.headers['cache-control'])
+        self.loader.assert_not_called()
+        model.assert_not_called()
+        for method in ('post', 'head', 'put'):
+            self.assertEqual(401, getattr(self.client, method)('/health').status_code)
+        self.assertEqual(401, self.client.get('/health/extra').status_code)
+        for path in ('/v1/knowledge', '/v1/knowledge/history.md'):
+            for headers in self.rejected:
+                self.assertEqual(401, self.client.get(path, headers=headers).status_code)
+        self.assertEqual(401, self.client.post(self.path, json=self.body).status_code)
         self.assertEqual(['history.md'],self.client.get('/v1/knowledge',headers=self.auth).json())
         self.assertEqual('entire document',self.client.get('/v1/knowledge/history.md',headers=self.auth).text)
         for name in ('.private.md','alias.md'):
             self.assertEqual(404,self.client.get('/v1/knowledge/'+name,headers=self.auth).status_code)
+        self.loader.assert_not_called()
+        model.assert_not_called()
 
     @patch.object(c.requests, 'post')
     @patch.object(c, 'chat_completion')
