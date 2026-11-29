@@ -17,4 +17,4 @@ jaraco.context>=6.1.2  # CVE-2026-23949 (path traversal); fixed in 6.1.0
 wheel>=0.48.0          # CVE-2026-24049 (arbitrary file permission via path traversal); fixed in 0.46.2
 starlette>=1.7.0       # CVE-2026-48710 "BadHost": transitive dep of fastapi, unpinned otherwise; host-header auth bypass fixed in 1.0.1
 
-PyJWT[crypto]==2.13.0
+PyJWT[crypto]==2.15.0
