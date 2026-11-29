@@ -29,6 +29,7 @@ import threading
 import requests
 import scipy.io.wavfile as wavfile
 from pathlib import Path
+from urllib.parse import urlsplit
 from dotenv import dotenv_values
 if sys.platform != "win32":
     import fcntl
@@ -174,7 +175,12 @@ PIPER_CONFIG      = _first_existing_path([
     "/home/oledad/piper_models/en_US-libritts-high.onnx.json",
 ])
 
-FUSIONAL_API_KEY  = ENV.get("FUSIONAL_API_KEY", "")
+FUSIONAL_API_KEY  = ENV.get("FUSIONAL_API_KEY", "")  # legacy shared key, opt-in only
+FUSIONAL_BI_KEY = ENV.get("FUSIONAL_BI_KEY", "")
+FUSIONAL_API_READ_KEY = ENV.get("FUSIONAL_API_READ_KEY", "")
+FUSIONAL_API_WRITE_KEY = ENV.get("FUSIONAL_API_WRITE_KEY", "")
+FUSIONAL_CONTENT_KEY = ENV.get("FUSIONAL_CONTENT_KEY", "")
+FUSIONAL_LEGACY_SHARED_KEY = ENV.get("FUSIONAL_LEGACY_SHARED_KEY", "0") == "1"
 BI_URL            = ENV.get("FUSIONAL_BI_URL", "http://localhost:8101")
 API_URL           = ENV.get("FUSIONAL_API_URL", "http://localhost:8102")
 CONTENT_URL       = ENV.get("FUSIONAL_CONTENT_URL", "http://localhost:8103")
@@ -367,10 +373,38 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
     if not allowed:
         return "Tool request denied."
 
-    headers = {"X-API-Key": FUSIONAL_API_KEY, "Content-Type": "application/json"}
+    service = {
+        "nl_query": ("bi", BI_URL, FUSIONAL_BI_KEY),
+        "scrape_article": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
+        "scrape_links": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
+        "parse_rss": ("content", CONTENT_URL, FUSIONAL_CONTENT_KEY),
+        "slack_send": ("api-write", API_URL, FUSIONAL_API_WRITE_KEY),
+        "github_create_issue": ("api-write", API_URL, FUSIONAL_API_WRITE_KEY),
+        "stripe_customer_lookup": ("api-read", API_URL, FUSIONAL_API_READ_KEY),
+    }.get(tool_name)
+    if service is None:
+        return "Tool request denied."
+    service_name, base_url, service_key = service
+    # Credentials are sent only to the explicitly configured service origin.
+    # Redirects are disabled so requests cannot forward credentials elsewhere.
+    if not service_key and FUSIONAL_LEGACY_SHARED_KEY:
+        service_key = FUSIONAL_API_KEY
+    if not service_key:
+        logger.warning("tool denied: missing downstream credential service=%s", service_name)
+        return "Tool request denied: service credential is not configured."
+    headers = {"X-API-Key": service_key, "Content-Type": "application/json"}
+
+    def post(path: str, *, timeout: int):
+        base = urlsplit(base_url)
+        target = urlsplit(f"{base_url.rstrip('/')}/{path.lstrip('/')}")
+        if (base.scheme not in {"http", "https"} or not base.hostname or
+                (base.scheme, base.netloc.lower()) != (target.scheme, target.netloc.lower())):
+            raise ValueError("configured service URL is invalid")
+        return requests.post(target.geturl(), json=params, headers=headers,
+                             timeout=timeout, allow_redirects=False)
     try:
         if tool_name == "nl_query":
-            r = requests.post(f"{BI_URL}/nl-query", json=params, headers=headers, timeout=30)
+            r = post("nl-query", timeout=30)
             r.raise_for_status()
             data = r.json()
             rows = data.get("rows", [])
@@ -380,14 +414,14 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
             return f"Query: {sql}\nResults ({len(rows)} rows): {json.dumps(rows[:5], indent=2)}"
 
         elif tool_name == "scrape_article":
-            r = requests.post(f"{CONTENT_URL}/scrape/article", json=params, headers=headers, timeout=30)
+            r = post("scrape/article", timeout=30)
             r.raise_for_status()
             data = r.json()
             text = data.get("text", data.get("content", str(data)))
             return text[:2000] + ("..." if len(text) > 2000 else "")
 
         elif tool_name == "scrape_links":
-            r = requests.post(f"{CONTENT_URL}/scrape/links", json=params, headers=headers, timeout=30)
+            r = post("scrape/links", timeout=30)
             r.raise_for_status()
             links = r.json().get("links", [])
             return f"Found {len(links)} links: " + ", ".join(links[:10])
@@ -395,7 +429,7 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
         elif tool_name == "parse_rss":
             if "limit" in params:
                 params["limit"] = int(params["limit"])
-            r = requests.post(f"{CONTENT_URL}/rss/parse", json=params, headers=headers, timeout=30)
+            r = post("rss/parse", timeout=30)
             r.raise_for_status()
             data = r.json()
             entries = data.get("entries", [])
@@ -405,18 +439,18 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
             return summary
 
         elif tool_name == "slack_send":
-            r = requests.post(f"{API_URL}/slack/send", json=params, headers=headers, timeout=15)
+            r = post("slack/send", timeout=15)
             r.raise_for_status()
             return f"Slack message sent to {params.get('channel')}"
 
         elif tool_name == "github_create_issue":
-            r = requests.post(f"{API_URL}/github/create-issue", json=params, headers=headers, timeout=15)
+            r = post("github/create-issue", timeout=15)
             r.raise_for_status()
             data = r.json()
             return f"GitHub issue created: {data.get('html_url', 'created successfully')}"
 
         elif tool_name == "stripe_customer_lookup":
-            r = requests.post(f"{API_URL}/stripe/customer", json=params, headers=headers, timeout=15)
+            r = post("stripe/customer", timeout=15)
             r.raise_for_status()
             data = r.json()
             customer = data.get("customer", {})

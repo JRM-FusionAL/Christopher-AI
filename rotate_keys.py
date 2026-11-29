@@ -111,42 +111,31 @@ def restart_servers():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Rotate FusionAL API keys")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--restart", action="store_true")
-    parser.add_argument("--key", type=str, help="Use a specific key instead of generating")
+    parser = argparse.ArgumentParser(
+        description="Print a safe rotation checklist; this utility never changes credentials"
+    )
+    parser.add_argument("--dry-run", action="store_true", help="deprecated; checklist is always read-only")
+    parser.add_argument("--restart", action="store_true", help="unsupported: restart manually after approved rollout")
+    parser.add_argument("--key", type=str, help=argparse.SUPPRESS)
+    parser.add_argument("--service", choices=("business-intelligence", "api-read", "api-write", "content"),
+                        help="scope the checklist to one receiver")
     args = parser.parse_args()
+    if args.restart or args.key:
+        parser.error("credential mutation and automatic restart are disabled; use the staged operator procedure")
 
-    new_key = args.key or generate_key()
-    old_key = read_current_key(ENV_FILES[0]) if ENV_FILES else "unknown"
-
-    print("=" * 55)
-    print("  API Key Rotation")
-    print(f"  Platform: {platform.system()}")
-    print("=" * 55)
-    print(f"  Old: {old_key[:8]}...{old_key[-4:]}")
-    print(f"  New: {new_key[:8]}...{new_key[-4:]}")
-    if args.dry_run:
-        print("  Mode: DRY RUN")
-    print()
-
-    print("Updating server .env files:")
-    for f in ENV_FILES:
-        update_env_file(f, new_key, args.dry_run)
-
-    print("\nUpdating Christopher .env:")
-    update_env_file(CHRISTOPHER_ENV, new_key, args.dry_run)
-
-    if not args.dry_run:
-        print(f"\n✅ New key: {new_key}")
-        if args.restart:
-            print()
-            restart_servers()
-        else:
-            print("\n⚠️  Restart servers to apply the new key.")
-            print("   python3 rotate_keys.py --restart")
-
-    print("\nDone.")
+    receivers = {
+        "business-intelligence": ["BI receiver credential", "FusionAL BI gateway client", "Christopher FUSIONAL_BI_KEY"],
+        "api-read": ["API receiver read credential", "FusionAL API gateway client", "Christopher FUSIONAL_API_READ_KEY"],
+        "api-write": ["API receiver write credential", "FusionAL API gateway client", "Christopher FUSIONAL_API_WRITE_KEY"],
+        "content": ["content receiver credential", "FusionAL content gateway client", "Christopher FUSIONAL_CONTENT_KEY"],
+    }
+    selected = [args.service] if args.service else list(receivers)
+    print("Read-only rotation checklist (no keys read, generated, printed, or written):")
+    for name in selected:
+        print(f"- {name}: " + " -> ".join(receivers[name]))
+    print("Order: receiver accepts new alias; gateway switches; direct clients switch; verify allow/deny; revoke old key.")
+    print("Record operator, expiry of overlap, receiver receipts, tested rollback, and revocation confirmation externally.")
+    print("Operational provisioning and restarts require an authorized operator; this script performs neither.")
 
 
 if __name__ == "__main__":
