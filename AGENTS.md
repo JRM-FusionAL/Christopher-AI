@@ -41,7 +41,7 @@ christopher-ai/
 ├── pilot_install.sh                  # Full pilot installer with prerequisite checks
 ├── preflight_voice.sh                # Pipeline health check before launch
 ├── voice_ai.sh                       # Minimal voice startup script
-├── rotate_keys.py                    # API key rotation utility
+├── rotate_keys.py                    # Read-only staged rotation checklist
 ├── christopher-macros.ahk            # Windows AutoHotKey macros for remote control
 ├── llama-server.service              # systemd service file for llama-server daemon
 ├── .env.example                      # All env vars with descriptions
@@ -264,7 +264,7 @@ Full schema documentation: `docs/workflow-templates.md`.
 | `christopher_install.sh` | Linux/WSL | Lightweight build + model download |
 | `preflight_voice.sh` | Linux/WSL | Verify pipeline is ready before launch |
 | `voice_ai.sh` | Linux/WSL | Minimal voice startup |
-| `rotate_keys.py` | Any | API key rotation (overlap + revoke) |
+| `rotate_keys.py` | Any | Print the staged rotation checklist; does not access or change credentials |
 | `check-stack-status.ps1` | Windows | Full stack status (local + remote) |
 | `start-christopher-remote.ps1` | Windows | SSH into t3610, start Christopher |
 | `start-remote-tunnels.ps1` | Windows | SSH tunnels for remote access |
