@@ -16,6 +16,7 @@ Usage:
 
 import argparse
 import json
+import ipaddress
 import secrets
 import logging
 import os
@@ -408,10 +409,30 @@ def call_tool(tool_name: str, params: dict, *, caller: str) -> str:
             except ValueError:
                 return ""
             host = parts.hostname.lower()
+            if "%" in host or any(char.isspace() or ord(char) < 33 for char in host):
+                return ""
+            if ":" in host:
+                try:
+                    host = ipaddress.ip_address(host).compressed
+                except ValueError:
+                    return ""
+            else:
+                try:
+                    host = host.encode("idna").decode("ascii").lower()
+                except UnicodeError:
+                    return ""
+                label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                if not re.fullmatch(rf"{label}(?:\.{label})*", host) or len(host) > 253:
+                    return ""
             default = (parts.scheme == "http" and port == 80) or (parts.scheme == "https" and port == 443)
             authority = f"[{host}]" if ":" in host else host
             return f"{parts.scheme.lower()}://{authority}{'' if port is None or default else f':{port}'}"
-        if not approved_origin or origin(base) != origin(urlsplit(approved_origin)) or origin(target) != origin(base):
+        approved_parts = urlsplit(approved_origin) if approved_origin else urlsplit("")
+        base_origin = origin(base)
+        approved = origin(approved_parts)
+        target_origin = origin(target)
+        approved_is_origin_only = approved_parts.path in {"", "/"} and not approved_parts.query and not approved_parts.fragment
+        if not base_origin or not approved or not target_origin or not approved_is_origin_only or base_origin != approved or target_origin != base_origin:
             raise ValueError("configured service URL is invalid")
         return requests.post(target.geturl(), json=params, headers=headers,
                              timeout=timeout, allow_redirects=False)
